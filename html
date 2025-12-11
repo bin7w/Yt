@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>YouTube Preview bicolaa Hub</title>
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; margin: 0; padding: 20px; background:#f6f7fb; color:#111; }
+    .card { background: #fff; border-radius: 12px; padding: 18px; box-shadow: 0 6px 18px rgba(18,20,40,0.06); max-width:900px; margin: 20px auto; }
+    input[type=text] { width:100%; padding:10px 12px; border-radius:8px; border:1px solid #ddd; font-size:16px; box-sizing:border-box; }
+    button { padding:10px 14px; border-radius:8px; border:none; background:#0b72ff; color:#fff; font-weight:600; cursor:pointer; }
+    button.secondary { background:#e6eefc; color:#0b72ff; font-weight:700; margin-left:8px; }
+    .meta { display:flex; gap:12px; margin-top:16px; align-items:flex-start; }
+    .thumb { width:320px; height:180px; background:#e9eef7; border-radius:8px; overflow:hidden; flex: 0 0 320px; display:flex; align-items:center; justify-content:center; }
+    .thumb img { width:100%; height:100%; object-fit:cover; display:block; }
+    .info { flex:1; }
+    iframe { width:100%; height:360px; border:0; border-radius:8px; margin-top:16px; }
+    .notice { font-size:13px; color:#555; margin-top:12px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2 style="margin:0 0 8px 0">YouTube Preview Hub</h2>
+    <p style="margin:0 0 16px 0">Paste a YouTube link to preview the video, see the thumbnail and open it on YouTube. (This page does <strong>not</strong> provide downloads.)</p>
+
+    <div style="display:flex;gap:8px;">
+      <input id="urlInput" type="text" placeholder="Paste a YouTube URL (e.g. https://youtu.be/abc123 or https://www.youtube.com/watch?v=...)" />
+      <button id="goBtn">Preview</button>
+      <button id="clearBtn" class="secondary">Clear</button>
+    </div>
+
+    <div id="result" style="display:none;">
+      <div class="meta">
+        <div class="thumb" id="thumbBox">Thumbnail</div>
+        <div class="info">
+          <h3 id="title" style="margin:0 0 8px 0">Title</h3>
+          <div id="author" style="color:#666; font-size:14px; margin-bottom:8px;"></div>
+          <div>
+            <a id="openBtn" href="#" target="_blank"><button>Open on YouTube</button></a>
+            <button id="downloadBtn" class="secondary" disabled title="Downloading YouTube videos is not supported here. Use YouTube Premium or the video's official download options.">Download (disabled)</button>
+          </div>
+          <div class="notice" id="notice"></div>
+        </div>
+      </div>
+
+      <div id="playerWrap" style="margin-top:12px">
+        <!-- iframe injected here -->
+      </div>
+    </div>
+
+    <p class="notice" style="margin-top:12px;">
+      NOTE: This tool previews videos and fetches public metadata via oEmbed. Downloading YouTube videos may violate YouTube's Terms of Service and copyright law. If you own the content, consider using the YouTube Data API or YouTube Studio to manage and download your own uploads.
+    </p>
+  </div>
+
+  <script>
+    // Extract YouTube video ID from many URL formats
+    function extractYouTubeID(url) {
+      if (!url) return null;
+      try {
+        const u = new URL(url.trim());
+        // youtu.be short link
+        if (u.hostname.includes('youtu.be')) {
+          return u.pathname.slice(1);
+        }
+        // youtube.com URLs
+        if (u.hostname.includes('youtube.com')) {
+          // /watch?v=...
+          if (u.searchParams.has('v')) return u.searchParams.get('v');
+          // /embed/VIDEOID or /v/VIDEOID
+          const parts = u.pathname.split('/');
+          const idx = parts.indexOf('embed') !== -1 ? parts.indexOf('embed') : parts.indexOf('v');
+          if (idx !== -1 && parts.length > idx+1) return parts[idx+1];
+        }
+      } catch (e) {
+        // not a full URL — maybe just an ID
+        const idCandidate = url.trim();
+        if (/^[A-Za-z0-9_-]{6,20}$/.test(idCandidate)) return idCandidate;
+      }
+      // fallback: regex search
+      const m = url.match(/(youtu\.be\/|v=|\/v\/|\/embed\/)([A-Za-z0-9_-]{6,20})/);
+      return m ? m[2] : null;
+    }
+
+    // Build thumbnail URL, fallback logic
+    function thumbnailFor(id) {
+      return `https://img.youtube.com/vi/${id}/maxresdefault.jpg`;
+    }
+
+    // Use oEmbed to get title/author (public, no API key)
+    async function fetchOEmbed(id) {
+      const oembedUrl = `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${id}&format=json`;
+      try {
+        const res = await fetch(oembedUrl);
+        if (!res.ok) throw new Error('oEmbed error');
+        return await res.json(); // {title, author_name, ...}
+      } catch (e) {
+        return null;
+      }
+    }
+
+    const goBtn = document.getElementById('goBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const urlInput = document.getElementById('urlInput');
+    const result = document.getElementById('result');
+    const thumbBox = document.getElementById('thumbBox');
+    const titleEl = document.getElementById('title');
+    const authorEl = document.getElementById('author');
+    const playerWrap = document.getElementById('playerWrap');
+    const openBtn = document.getElementById('openBtn');
+    const downloadBtn = document.getElementById('downloadBtn');
+    const notice = document.getElementById('notice');
+
+    async function preview() {
+      const raw = urlInput.value.trim();
+      const id = extractYouTubeID(raw);
+      if (!id) {
+        alert('Could not detect a YouTube video ID. Paste a full URL or a valid ID.');
+        return;
+      }
+
+      // Set thumbnail (if it 404s, the image will show browser broken image - we attempt fallback below)
+      const thumbUrl = thumbnailFor(id);
+      thumbBox.innerHTML = '';
+      const img = document.createElement('img');
+      img.src = thumbUrl;
+      img.alt = 'thumbnail';
+      img.loading = 'lazy';
+      img.onerror = () => {
+        // fallback thumbnail
+        img.src = `https://img.youtube.com/vi/${id}/hqdefault.jpg`;
+      };
+      thumbBox.appendChild(img);
+
+      // Embed player
+      playerWrap.innerHTML = `<iframe src="https://www.youtube.com/embed/${id}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`;
+
+      // Fetch oEmbed metadata
+      titleEl.textContent = 'Loading...';
+      authorEl.textContent = '';
+      notice.textContent = '';
+      const meta = await fetchOEmbed(id);
+      if (meta) {
+        titleEl.textContent = meta.title;
+        authorEl.textContent = `By ${meta.author_name}`;
+      } else {
+        titleEl.textContent = 'Unknown title';
+      }
+
+      // Buttons
+      openBtn.href = `https://www.youtube.com/watch?v=${id}`;
+      // disable download button and be explicit about why
+      downloadBtn.disabled = true;
+      downloadBtn.title = 'Disabled: downloading YouTube videos may violate YouTube Terms of Service and copyright rules.';
+
+      result.style.display = 'block';
+      // gentle reminder
+      notice.textContent = 'If this is your content and you need programmatic access, consider YouTube Data API (requires OAuth/API key).';
+    }
+
+    goBtn.addEventListener('click', preview);
+    urlInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') preview(); });
+    clearBtn.addEventListener('click', () => {
+      urlInput.value = '';
+      result.style.display = 'none';
+      playerWrap.innerHTML = '';
+      thumbBox.innerHTML = 'Thumbnail';
+      titleEl.textContent = 'Title';
+      authorEl.textContent = '';
+    });
+  </script>
+</body>
+</html>
